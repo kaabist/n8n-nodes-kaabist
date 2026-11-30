@@ -234,8 +234,11 @@ export const jobDescription: INodeProperties[] = [
 				fieldWords: { singular: 'input', plural: 'inputs' },
 				addAllFields: true,
 				multiKeyMatch: false,
-				supportAutoMap: true,
-				noFieldsError: 'This program declares no inputs',
+				// A program without inputs is normal, not an error; the notice from
+				// getProgramInputs says so. Expressions per input, or the JSON mode, cover what
+				// automatic mapping would.
+				supportAutoMap: false,
+				hideNoDataError: true,
 			},
 		},
 		displayOptions: {
