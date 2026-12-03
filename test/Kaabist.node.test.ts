@@ -42,7 +42,7 @@ describe('Kaabist · Job · Run', () => {
 			tags: ['customer:42', 'nightly'],
 		});
 		expect(post.headers).toMatchObject({
-			'Idempotency-Key': 'n8n:exec-1:node-1:0',
+			'Idempotency-Key': expect.stringMatching(/^n8n:exec-1:node-1:0:[0-9a-z]+$/),
 			Prefer: 'wait=60',
 		});
 		const poll = calls[1]!.options;
@@ -51,6 +51,30 @@ describe('Kaabist · Job · Run', () => {
 		expect(poll.headers).toMatchObject({ Prefer: 'wait=60' });
 		expect(calls[2]!.options.qs).toEqual({ since_status: 'running' });
 		expect(calls.every((call) => call.authenticated)).toBe(true);
+	});
+
+	it('keys each request body apart, so a tool called twice in one execution runs twice', async () => {
+		const urlRun = (extract: IDataObject): IDataObject => ({
+			...RUN,
+			source: 'url',
+			url: 'https://example.com/blog',
+			extract,
+			waitForCompletion: false,
+			runOptions: {},
+		});
+		const key = async (params: IDataObject): Promise<unknown> => {
+			const { context, calls } = fakeExecute(params, [() => ({ id: 'job_1', status: 'queued' })]);
+			await node.execute.call(context);
+			return calls[0]!.options.headers?.['Idempotency-Key'];
+		};
+		const first = await key(urlRun({ title: 'h1', links: { selector: 'a', many: true } }));
+		const sameReordered = await key(urlRun({ links: { many: true, selector: 'a' }, title: 'h1' }));
+		const other = await key(urlRun({ title: 'h1' }));
+		expect(first).toBe(sameReordered);
+		expect(other).not.toBe(first);
+		expect(await key({ ...urlRun({ title: 'h1' }), runOptions: { idempotencyKey: 'mine' } })).toBe(
+			'mine',
+		);
 	});
 
 	it('returns the queued job at once when waiting is off', async () => {

@@ -326,7 +326,7 @@ export const jobDescription: INodeProperties[] = [
 				type: 'string',
 				default: '',
 				description:
-					'Sending the same key and body again within 24 hours returns the first job instead of starting another. By default the node uses one key per execution and item, so a retried node does not run twice.',
+					'Sending the same key and body again within 24 hours returns the first job instead of starting another. By default the node uses one key per execution, item and request, so a retried node does not run twice while an AI agent can call it again with a different request.',
 			},
 			{
 				displayName: 'Max Tier',
@@ -640,12 +640,43 @@ export function jobBody(this: IExecuteFunctions, i: number): IDataObject {
 	return body;
 }
 
-function idempotencyKey(this: IExecuteFunctions, i: number): string {
+/** Key order does not change the digest: the same request always gives the same key. */
+function canonical(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+	if (typeof value === 'object' && value !== null) {
+		const entries = Object.entries(value as Record<string, unknown>)
+			.filter(([, v]) => v !== undefined)
+			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+		return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+	}
+	return JSON.stringify(value) ?? 'null';
+}
+
+/** A short, non-cryptographic digest (cyrb53); it only tells request bodies apart. */
+function digest(text: string): string {
+	let h1 = 0xdeadbeef;
+	let h2 = 0x41c6ce57;
+	for (let k = 0; k < text.length; k++) {
+		const c = text.charCodeAt(k);
+		h1 = Math.imul(h1 ^ c, 2654435761);
+		h2 = Math.imul(h2 ^ c, 1597334677);
+	}
+	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+	return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+/**
+ * One key per execution, node, item and request body. A retried node sends the same body and
+ * gets the first job back; an AI agent calling the node as a tool several times in one execution
+ * sends a different body each time and starts a job for each.
+ */
+function idempotencyKey(this: IExecuteFunctions, i: number, body: IDataObject): string {
 	const options = this.getNodeParameter('runOptions', i, {}) as IDataObject;
 	if (typeof options.idempotencyKey === 'string' && options.idempotencyKey !== '') {
 		return options.idempotencyKey;
 	}
-	return `n8n:${this.getExecutionId()}:${this.getNode().id}:${i}`;
+	return `n8n:${this.getExecutionId()}:${this.getNode().id}:${i}:${digest(canonical(body))}`;
 }
 
 async function follow(this: IExecuteFunctions, job: Job, i: number): Promise<Job> {
@@ -722,9 +753,10 @@ export async function executeJob(
 		case 'run': {
 			const wait = this.getNodeParameter('waitForCompletion', i) as boolean;
 			const timeout = wait ? (this.getNodeParameter('timeout', i) as number) : 0;
+			const body = jobBody.call(this, i);
 			const created = await kaabistApiRequest<Job>(this, 'POST', requestPath`/jobs`, {
-				body: jobBody.call(this, i),
-				headers: { 'Idempotency-Key': idempotencyKey.call(this, i) },
+				body,
+				headers: { 'Idempotency-Key': idempotencyKey.call(this, i, body) },
 				waitSeconds: wait ? Math.max(1, Math.min(MAX_WAIT_SECONDS, timeout)) : undefined,
 			});
 			if (!wait) return items([created]);
