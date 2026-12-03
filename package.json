@@ -1,6 +1,6 @@
 {
 	"name": "@kaabist/n8n-nodes-kaabist",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "n8n nodes for Kaabist, the web automation API: run programs, answer 2FA prompts, download artifacts and trigger on job events",
 	"license": "MIT",
 	"homepage": "https://docs.kaab.ist/guides/n8n",
